@@ -10,13 +10,13 @@ namespace labsync_desktop
     /// </summary>
     public static class AgentConfig
     {
-        public static string ServerBaseUrl => Get("ServerBaseUrl", "http://127.0.0.1:8000").TrimEnd('/');
+        public static string ServerBaseUrl => Get("ServerBaseUrl", "https://labsync.devokss.online").TrimEnd('/');
 
-        public static string ReverbHost => Get("ReverbHost", "127.0.0.1");
+        public static string ReverbHost => Get("ReverbHost", "labsync.devokss.online");
 
-        public static int ReverbPort => int.Parse(Get("ReverbPort", "8080"));
+        public static int ReverbPort => int.Parse(Get("ReverbPort", "443"));
 
-        public static string ReverbScheme => Get("ReverbScheme", "ws");
+        public static string ReverbScheme => Get("ReverbScheme", "wss");
 
         public static string ReverbAppKey => Get("ReverbAppKey", "");
 

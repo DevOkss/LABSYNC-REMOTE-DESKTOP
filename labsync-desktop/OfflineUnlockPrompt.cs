@@ -5,7 +5,7 @@ using System.Windows.Forms;
 namespace labsync_desktop
 {
     /// <summary>
-    /// Small prompt for the emergency offline admin credential.
+    /// Small prompt for a credential (emergency admin unlock or unregister).
     /// </summary>
     public partial class OfflineUnlockPrompt : Form
     {
@@ -13,9 +13,14 @@ namespace labsync_desktop
 
         public string Credential => _credentialBox.Text;
 
-        public OfflineUnlockPrompt()
+        public OfflineUnlockPrompt() : this("Enter the emergency admin credential:", "Emergency Unlock")
         {
-            Text = "Emergency Unlock";
+        }
+
+        public OfflineUnlockPrompt(string promptText, string title, string okText = "Unlock")
+        {
+            Text = title;
+            Icon = Properties.Resources.icon;
             ClientSize = new Size(420, 180);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -23,10 +28,11 @@ namespace labsync_desktop
             MinimizeBox = false;
             Font = new Font("Segoe UI", 10);
             BackColor = Color.White;
+            TopMost = true;
 
             var label = new Label
             {
-                Text = "Enter the emergency admin credential:",
+                Text = promptText,
                 AutoSize = true,
             };
             label.Location = new Point(20, 18);
@@ -39,11 +45,11 @@ namespace labsync_desktop
             };
             _credentialBox.Location = new Point(20, 50);
 
-            var ok = new Button { Text = "Unlock", Width = 100, Height = 34, DialogResult = DialogResult.OK };
-            ok.Location = new Point(220, 120);
+            var ok = new Button { Text = okText, Width = 100, Height = 34, DialogResult = DialogResult.OK };
+            ok.Location = new Point(186, 120);
 
             var cancel = new Button { Text = "Cancel", Width = 100, Height = 34, DialogResult = DialogResult.Cancel };
-            cancel.Location = new Point(330, 120);
+            cancel.Location = new Point(300, 120);
 
             Controls.Add(label);
             Controls.Add(_credentialBox);

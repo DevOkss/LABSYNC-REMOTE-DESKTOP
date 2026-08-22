@@ -20,14 +20,16 @@ namespace labsync_desktop
 
         /// <summary>
         /// Prompts for the emergency credential and verifies it against the
-        /// configured hash. Returns true when unlocked successfully.
+        /// configured hash. Returns true when unlocked successfully. The prompt
+        /// is shown in front of the supplied owner (normally the lock screen).
         /// </summary>
-        public static bool Attempt()
+        public static bool Attempt(Form owner = null)
         {
-            var hash = AgentConfig.OfflineAdminHash;
+            var hash = AdminCredentialStore.LoadHash();
             if (string.IsNullOrWhiteSpace(hash))
             {
                 MessageBox.Show(
+                    owner,
                     "Offline emergency unlock is not configured on this PC.",
                     "LABSYNC",
                     MessageBoxButtons.OK,
@@ -39,7 +41,7 @@ namespace labsync_desktop
             {
                 using (var prompt = new OfflineUnlockPrompt())
                 {
-                    if (prompt.ShowDialog() != DialogResult.OK)
+                    if (prompt.ShowDialog(owner) != DialogResult.OK)
                     {
                         return false;
                     }
@@ -53,6 +55,7 @@ namespace labsync_desktop
                     if (attempt < MaxAttempts)
                     {
                         MessageBox.Show(
+                            owner,
                             "Incorrect emergency credential. Attempts remaining: " + (MaxAttempts - attempt),
                             "LABSYNC",
                             MessageBoxButtons.OK,
@@ -61,6 +64,7 @@ namespace labsync_desktop
                     else
                     {
                         MessageBox.Show(
+                            owner,
                             "Too many failed attempts. Emergency unlock disabled for this session.",
                             "LABSYNC",
                             MessageBoxButtons.OK,
@@ -70,6 +74,29 @@ namespace labsync_desktop
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Creates a salted SHA-256 hash for a new admin password (format: salt:hex).
+        /// </summary>
+        public static string CreateHash(string password)
+        {
+            var salt = Convert.ToBase64String(GenerateSalt())
+                .Replace("+", "x")
+                .Replace("/", "y")
+                .Replace("=", "")
+                .Substring(0, 8);
+            return HashWithSalt(password, salt);
+        }
+
+        private static byte[] GenerateSalt()
+        {
+            using (var rng = new RNGCryptoServiceProvider())
+            {
+                var salt = new byte[6];
+                rng.GetBytes(salt);
+                return salt;
+            }
         }
 
         /// <summary>

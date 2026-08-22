@@ -480,5 +480,8 @@ $RECYCLE.BIN/
 # Windows shortcuts
 *.lnk
 
+# LabSync build output
+installer/Output/
+
 # Vim temporary swap files
 *.swp

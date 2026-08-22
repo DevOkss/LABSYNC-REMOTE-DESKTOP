@@ -116,7 +116,7 @@ namespace labsync_desktop
             switch (eventName)
             {
                 case "pusher:connection_established":
-                    _socketId = message["data"]?["socket_id"]?.ToString();
+                    _socketId = GetData(message)["socket_id"]?.ToString();
                     Connected?.Invoke();
                     SendSubscribe(channel);
                     break;
@@ -132,10 +132,46 @@ namespace labsync_desktop
                 default:
                     if (eventName != null && _handlers.TryGetValue(eventName, out var handler))
                     {
-                        handler(message["data"] as JObject ?? new JObject());
+                        try
+                        {
+                            handler(GetData(message));
+                        }
+                        catch (Exception ex)
+                        {
+                            Error?.Invoke(ex.Message);
+                        }
                     }
                     break;
             }
+        }
+
+        // Pusher sends the event payload in the "data" field, which can be either a
+        // JSON object or a JSON-encoded string. Normalize both to a JObject.
+        private static JObject GetData(JObject message)
+        {
+            var token = message["data"];
+            if (token is JObject obj)
+            {
+                return obj;
+            }
+
+            if (token is JValue value && value.Type == JTokenType.String)
+            {
+                var raw = value.Value<string>();
+                if (!string.IsNullOrEmpty(raw))
+                {
+                    try
+                    {
+                        return JObject.Parse(raw);
+                    }
+                    catch
+                    {
+                        // Fall through to an empty object.
+                    }
+                }
+            }
+
+            return new JObject();
         }
 
         private void SendSubscribe(string channel)

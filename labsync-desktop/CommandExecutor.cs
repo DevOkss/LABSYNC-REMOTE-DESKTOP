@@ -6,14 +6,11 @@ using System.Threading;
 namespace labsync_desktop
 {
     /// <summary>
-    /// Executes PC commands: lock (fullscreen overlay + OS lock), unlock,
+    /// Executes PC commands: lock (fullscreen hardened overlay), unlock,
     /// restart, shutdown and info.
     /// </summary>
     public static class CommandExecutor
     {
-        [DllImport("user32.dll")]
-        public static extern bool LockWorkStation();
-
         [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
@@ -54,8 +51,6 @@ namespace labsync_desktop
         public static void Lock(string payload)
         {
             LockScreen.Open();
-            Thread.Sleep(300);
-            LockWorkStation();
         }
 
         public static void Unlock()

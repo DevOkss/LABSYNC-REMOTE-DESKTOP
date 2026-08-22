@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -17,6 +18,8 @@ namespace labsync_desktop
         private CancellationTokenSource _cts;
         private Task _heartbeatLoop;
         private long? _computerId;
+        private readonly ConcurrentDictionary<long, byte> _processedCommands = new ConcurrentDictionary<long, byte>();
+        private readonly SemaphoreSlim _statusGate = new SemaphoreSlim(1, 1);
 
         public event Action<string> Log;
         public event Action<string> StateChanged;
@@ -26,34 +29,33 @@ namespace labsync_desktop
         public string DeviceToken { get; private set; }
         public string LaboratoryCode { get; private set; }
         public int? UnitNumber { get; private set; }
+        public bool IsRunning => _cts != null;
+
+        /// <summary>The most recently created worker, reachable from the lock overlay.</summary>
+        public static AgentWorker Current { get; private set; }
 
         public AgentWorker()
         {
             _api = new LabSyncApi();
-            LockScreen.AccessCodeSubmitted += SubmitAccessCode;
-            LockScreen.AdminUnlockRequested += SubmitAdminUnlock;
+            Current = this;
         }
 
-        private bool SubmitAccessCode(string code)
+        /// <summary>
+        /// Validates a student access code against the server. On success the code is
+        /// consumed, the overlay closes and the unlock is reported to the server.
+        /// </summary>
+        public async Task<bool> ValidateAccessCodeAsync(string code)
         {
             try
             {
-                var result = _api.ValidateAccessCodeAsync(code).GetAwaiter().GetResult();
+                var result = await _api.ValidateAccessCodeAsync(code);
                 LockScreen.ShowMessage($"Welcome, {result.StudentFullName}! Unlocking...", false);
                 LockScreen.CloseOverlay();
-                LockState = "unlocked";
                 Log?.Invoke($"Access code {code} accepted for {result.StudentFullName}.");
 
                 _ = Task.Run(async () =>
                 {
-                    try
-                    {
-                        await _api.SendStatusAsync("online", "unlocked");
-                    }
-                    catch (Exception ex)
-                    {
-                        Log?.Invoke("Failed to report unlock status: " + ex.Message);
-                    }
+                    await SendLockStateAsync("unlocked");
                 });
 
                 return true;
@@ -66,19 +68,24 @@ namespace labsync_desktop
             }
             catch (Exception ex)
             {
-                LockScreen.ShowMessage("Server unreachable. Please contact the laboratory staff.", true);
+                LockScreen.ShowMessage(
+                    _api.IsAuthenticated ? "Server unreachable. Please contact the laboratory staff." : "Agent is not connected. Ask a lab administrator to unlock this PC.",
+                    true);
                 Log?.Invoke("Access code validation failed: " + ex.Message);
                 return false;
             }
         }
 
-        private bool SubmitAdminUnlock(string ignored)
+        /// <summary>
+        /// Marks the PC unlocked (e.g. after a local admin unlock) and reports the
+        /// new state to the server when the agent is connected.
+        /// </summary>
+        public void NotifyUnlocked()
         {
-            // Phase 4: emergency offline admin unlock. The server-side /api/desktop/access
-            // endpoint does not accept admin credentials; this is deliberately a local,
-            // best-effort fallback that never transmits the administrator's password.
-            // See OfflineUnlock for the local-only verification used when the server is down.
-            return OfflineUnlock.Attempt();
+            _ = Task.Run(async () =>
+            {
+                await SendLockStateAsync("unlocked");
+            });
         }
 
         public async Task StartAsync()
@@ -95,7 +102,7 @@ namespace labsync_desktop
 
             try
             {
-                await RegisterOrAuthenticateAsync();
+                await AuthenticateAsync();
                 await ConnectWebSocketAsync();
                 _heartbeatLoop = Task.Run(() => HeartbeatLoopAsync(_cts.Token), CancellationToken.None);
             }
@@ -103,6 +110,9 @@ namespace labsync_desktop
             {
                 Log?.Invoke("Startup failed: " + ex.Message);
                 SetStatus("Error");
+                _cts.Cancel();
+                _cts.Dispose();
+                _cts = null;
                 throw;
             }
         }
@@ -123,48 +133,89 @@ namespace labsync_desktop
             SetStatus("Stopped");
         }
 
-        private async Task RegisterOrAuthenticateAsync()
+        /// <summary>
+        /// Manually registers this PC with the server using the user-provided
+        /// identifier, laboratory and unit. Persists the token and identifier.
+        /// </summary>
+        public async Task RegisterAsync(string identifier, string laboratoryCode, int unitNumber, Newtonsoft.Json.Linq.JObject specs = null)
         {
-            var identifier = AgentConfig.DeviceIdentifier;
-
-            if (!AgentConfig.TryParseIdentity(out var laboratoryCode, out var unitNumber))
-            {
-                throw new InvalidOperationException(
-                    "Hostname does not match the LAB-PC## pattern and no laboratory/unit override is configured.");
-            }
-
-            LaboratoryCode = laboratoryCode;
-            UnitNumber = unitNumber;
             _api.SetCredentials(identifier, string.Empty);
-
-            // First attempt registration (does not require a token).
-            var registered = await _api.RegisterAsync(laboratoryCode, unitNumber);
+            var registered = await _api.RegisterAsync(identifier, laboratoryCode, unitNumber, specs);
             _computerId = registered.ComputerId;
 
-            if (!string.IsNullOrEmpty(registered.DeviceToken))
+            if (string.IsNullOrEmpty(registered.DeviceToken))
             {
-                DeviceToken = registered.DeviceToken;
-                _api.SetCredentials(identifier, registered.DeviceToken);
-                Log?.Invoke($"Registered as {identifier} ({laboratoryCode} unit {unitNumber}).");
-            }
-            else
-            {
-                // Device already registered; authenticate with persisted token.
-                DeviceToken = TokenStore.Load();
-                if (string.IsNullOrEmpty(DeviceToken))
-                {
-                    throw new InvalidOperationException(
-                        "Device already registered but no device token was found locally. Register on a fresh install or re-link the PC.");
-                }
-                _api.SetCredentials(identifier, DeviceToken);
-                var auth = await _api.AuthAsync();
-                _computerId = auth.ComputerId;
-                LockState = auth.LockState ?? "unknown";
-                Log?.Invoke($"Authenticated as {identifier} ({auth.LaboratoryCode} unit {auth.UnitNumber}).");
+                throw new InvalidOperationException("The server did not issue a device token for this PC.");
             }
 
+            DeviceToken = registered.DeviceToken;
+            _api.SetCredentials(identifier, DeviceToken);
+            LaboratoryCode = registered.LaboratoryCode ?? laboratoryCode;
+            UnitNumber = registered.UnitNumber ?? unitNumber;
             TokenStore.Save(DeviceToken);
+            TokenStore.SaveIdentifier(identifier);
+            LockState = "unknown";
+            Log?.Invoke($"Registered {identifier} as {LaboratoryCode} unit {UnitNumber}.");
+            SetStatus("Registered");
+        }
+
+        /// <summary>
+        /// Unregisters the PC from the server. Requires the local admin password.
+        /// The device is only removed when the server confirms.
+        /// </summary>
+        public async Task UnregisterAsync(string adminPassword)
+        {
+            var hash = AdminCredentialStore.LoadHash();
+            if (string.IsNullOrWhiteSpace(hash) || !OfflineUnlock.Verify(adminPassword, hash))
+            {
+                throw new InvalidOperationException("Invalid admin password. Unregistration cancelled.");
+            }
+
+            if (string.IsNullOrEmpty(DeviceToken))
+            {
+                DeviceToken = TokenStore.Load();
+                var identifier = TokenStore.LoadIdentifier();
+                if (!string.IsNullOrEmpty(identifier))
+                {
+                    _api.SetCredentials(identifier, DeviceToken ?? string.Empty);
+                }
+            }
+
+            if (string.IsNullOrEmpty(DeviceToken))
+            {
+                throw new InvalidOperationException("This PC is not registered.");
+            }
+
+            await _api.UnregisterAsync();
+
+            DeviceToken = null;
+            _computerId = null;
+            LaboratoryCode = null;
+            UnitNumber = null;
+            LockState = "unknown";
+            TokenStore.Clear();
+            Log?.Invoke("Device unregistered.");
+            SetStatus("Stopped");
+        }
+
+        private async Task AuthenticateAsync()
+        {
+            var identifier = TokenStore.LoadIdentifier() ?? AgentConfig.DeviceIdentifier;
+            DeviceToken = TokenStore.Load();
+            if (string.IsNullOrEmpty(DeviceToken))
+            {
+                throw new InvalidOperationException(
+                    "This PC is not registered yet. Register it from the dashboard first.");
+            }
+
+            _api.SetCredentials(identifier, DeviceToken);
+            var auth = await _api.AuthAsync();
+            _computerId = auth.ComputerId;
+            LockState = auth.LockState ?? "unknown";
+            LaboratoryCode = auth.LaboratoryCode;
+            UnitNumber = auth.UnitNumber;
             SetStatus("Online");
+            Log?.Invoke($"Authenticated as {identifier} ({auth.LaboratoryCode} unit {auth.UnitNumber}).");
         }
 
         private async Task ConnectWebSocketAsync()
@@ -176,6 +227,19 @@ namespace labsync_desktop
 
             var scheme = AgentConfig.ReverbScheme;
             var url = $"{scheme}://{AgentConfig.ReverbHost}:{AgentConfig.ReverbPort}/app/{AgentConfig.ReverbAppKey}?protocol=7&client=js&version=8.6.0&flash=false";
+
+            if (_socket != null)
+            {
+                try
+                {
+                    await _socket.DisconnectAsync();
+                }
+                catch
+                {
+                    // Best effort; the new socket replaces it anyway.
+                }
+            }
+
             _socket = new ReverbSocket(url);
             _socket.On("pc.command", data =>
             {
@@ -202,28 +266,72 @@ namespace labsync_desktop
             }
         }
 
+        /// <summary>
+        /// Re-establishes the Reverb socket if it is not connected so commands
+        /// are delivered in realtime instead of only on the heartbeat poll.
+        /// </summary>
+        private async Task EnsureSocketConnectedAsync(CancellationToken token)
+        {
+            try
+            {
+                if (_computerId != null && (_socket == null || string.IsNullOrEmpty(_socket.SocketId)))
+                {
+                    Log?.Invoke("Realtime socket is down; reconnecting...");
+                    await ConnectWebSocketAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                Log?.Invoke("Realtime reconnect failed: " + ex.Message);
+            }
+        }
+
         private async Task HeartbeatLoopAsync(CancellationToken token)
         {
             while (!token.IsCancellationRequested)
             {
                 try
                 {
-                    var commands = await _api.HeartbeatAsync("online", LockState);
-                    foreach (var command in commands)
+                    HeartbeatResult result;
+                    await _statusGate.WaitAsync();
+                    try
+                    {
+                        result = await _api.HeartbeatAsync("online", LockState);
+                    }
+                    finally
+                    {
+                        _statusGate.Release();
+                    }
+
+                    SyncAdminUnlock(result.AdminUnlockHash);
+                    foreach (var command in result.Commands)
                     {
                         await HandleCommandAsync(command, token);
                     }
+                    if (Status != "Online")
+                    {
+                        SetStatus("Online");
+                    }
+
+                    await EnsureSocketConnectedAsync(token);
                 }
                 catch (LabSyncApiException ex) when (ex.StatusCode == 401)
                 {
-                    Log?.Invoke("Device credentials rejected; attempting re-registration.");
+                    Log?.Invoke("Device credentials rejected.");
                     try
                     {
-                        await RegisterOrAuthenticateAsync();
+                        await AuthenticateAsync();
+                        Log?.Invoke("Re-authenticated successfully.");
+                    }
+                    catch (LabSyncApiException re) when (re.StatusCode == 401)
+                    {
+                        Log?.Invoke("Stored device registration is invalid; re-register from the dashboard.");
+                        TokenStore.Clear();
+                        _cts?.Cancel();
                     }
                     catch (Exception re)
                     {
-                        Log?.Invoke("Re-registration failed: " + re.Message);
+                        Log?.Invoke("Re-authentication failed: " + re.Message);
                     }
                 }
                 catch (Exception ex)
@@ -250,6 +358,13 @@ namespace labsync_desktop
                 return;
             }
 
+            // The same command can be delivered via Reverb, the heartbeat poll and a
+            // completion re-broadcast; execute it only once.
+            if (!_processedCommands.TryAdd(command.Id.Value, 0))
+            {
+                return;
+            }
+
             Log?.Invoke($"Executing command #{command.Id}: {command.Type}");
             SetStatus(Status);
 
@@ -257,16 +372,26 @@ namespace labsync_desktop
             string status;
             try
             {
-                result = CommandExecutor.Execute(command.Type, command.Payload);
-                status = "completed";
-
-                if (command.Type == "lock")
+                if (IsAdminCredentialCommand(command.Type))
                 {
-                    LockState = "locked";
+                    var hash = command.Payload?.Trim();
+                    if (!string.IsNullOrEmpty(hash))
+                    {
+                        AdminCredentialStore.SaveHash(hash, false);
+                        Log?.Invoke("Admin unlock credential updated from server command.");
+                    }
+                    result = "Admin credential updated.";
+                    status = "completed";
                 }
-                else if (command.Type == "unlock")
+                else
                 {
-                    LockState = "unlocked";
+                    result = CommandExecutor.Execute(command.Type, command.Payload);
+                    status = "completed";
+
+                    if (command.Type == "lock" || command.Type == "unlock")
+                    {
+                        await SendLockStateAsync(command.Type == "lock" ? "locked" : "unlocked");
+                    }
                 }
             }
             catch (Exception ex)
@@ -286,6 +411,122 @@ namespace labsync_desktop
             }
         }
 
+        private static bool IsAdminCredentialCommand(string type)
+        {
+            return string.Equals(type, "set_admin_unlock", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "set_admin_password", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Sets the local lock state and immediately reports it to the server so
+        /// the web console updates right away. Serialized with the heartbeat so a
+        /// stale heartbeat cannot overwrite a fresh lock/unlock state on the server.
+        /// </summary>
+        private async Task SendLockStateAsync(string lockState)
+        {
+            await _statusGate.WaitAsync();
+            try
+            {
+                LockState = lockState;
+                if (_api.IsAuthenticated)
+                {
+                    await _api.SendStatusAsync("online", lockState);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log?.Invoke("Failed to report lock state: " + ex.Message);
+            }
+            finally
+            {
+                _statusGate.Release();
+            }
+        }
+
+        /// <summary>
+        /// Keeps the local admin unlock hash in sync with the server: retries any
+        /// pending local change, then applies a server-side change (lab personnel
+        /// updated the password on the web) unless a local change is still pending.
+        /// </summary>
+        private void SyncAdminUnlock(string serverHash)
+        {
+            try
+            {
+                var localHash = AdminCredentialStore.LoadHash();
+
+                if (AdminCredentialStore.IsPending() && !string.IsNullOrEmpty(localHash))
+                {
+                    _ = PushAdminUnlockAsync(localHash);
+                    return;
+                }
+
+                if (!string.IsNullOrEmpty(serverHash) && serverHash != localHash)
+                {
+                    AdminCredentialStore.SaveHash(serverHash, false);
+                    Log?.Invoke("Admin unlock credential updated from server.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log?.Invoke("Admin credential sync failed: " + ex.Message);
+            }
+        }
+
+        private async Task PushAdminUnlockAsync(string hash)
+        {
+            try
+            {
+                await _api.SetAdminUnlockHashAsync(hash);
+                AdminCredentialStore.SaveHash(hash, false);
+                Log?.Invoke("Admin unlock credential synced to server.");
+            }
+            catch (Exception ex)
+            {
+                Log?.Invoke("Admin unlock credential sync deferred (offline): " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Sets the admin unlock hash from the dashboard and pushes it to the
+        /// server when the agent is connected (otherwise it syncs on the next
+        /// heartbeat via the pending flag).
+        /// </summary>
+        public void SetAdminPassword(string hash)
+        {
+            if (string.IsNullOrEmpty(hash))
+            {
+                return;
+            }
+
+            AdminCredentialStore.SaveHash(hash, true);
+            Log?.Invoke("Admin password set locally; syncing to server...");
+            _ = PushAdminUnlockAsync(hash);
+        }
+
+        /// <summary>
+        /// Best-effort report that the agent is going offline (graceful exit). The
+        /// server also marks stale devices offline via its scheduler if this fails.
+        /// </summary>
+        public async Task ReportOfflineAsync()
+        {
+            try
+            {
+                if (_api.IsAuthenticated)
+                {
+                    await _api.SendStatusAsync("offline", LockState);
+                }
+            }
+            catch
+            {
+                // Best effort; the server's scheduler catches stale devices.
+            }
+        }
+
+        public void SetLockState(string lockState)
+        {
+            LockState = lockState;
+        }
+
         private void SetStatus(string status)
         {
             Status = status;
@@ -294,7 +535,12 @@ namespace labsync_desktop
 
         public void Dispose()
         {
+            if (Current == this)
+            {
+                Current = null;
+            }
             StopAsync().GetAwaiter().GetResult();
+            _statusGate?.Dispose();
         }
     }
 }

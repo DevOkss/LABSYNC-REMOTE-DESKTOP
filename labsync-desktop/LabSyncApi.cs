@@ -26,6 +26,8 @@ namespace labsync_desktop
 
         public string DeviceIdentifier => _deviceIdentifier;
 
+        public bool IsAuthenticated => !string.IsNullOrEmpty(_deviceToken);
+
         public void SetCredentials(string deviceIdentifier, string deviceToken)
         {
             _deviceIdentifier = deviceIdentifier;
@@ -33,18 +35,58 @@ namespace labsync_desktop
         }
 
         /// <summary>
-        /// Registers the PC. Returns the newly issued device token when first registration occurs.
+        /// Returns the list of laboratories available for registration.
         /// </summary>
-        public async Task<RegisterResult> RegisterAsync(string laboratoryCode, int unitNumber)
+        public async Task<List<Laboratory>> GetLaboratoriesAsync()
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, AgentConfig.ServerBaseUrl + "/api/desktop/laboratories");
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+
+            var response = await _http.SendAsync(request);
+            var content = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new LabSyncApiException((int)response.StatusCode, content, "/api/desktop/laboratories");
+            }
+
+            var result = new List<Laboratory>();
+            var body = JObject.Parse(content);
+            var array = body["laboratories"] as JArray;
+            if (array == null)
+            {
+                return result;
+            }
+
+            foreach (var item in array)
+            {
+                result.Add(new Laboratory
+                {
+                    Id = item["id"]?.ToObject<long?>(),
+                    Code = item["code"]?.ToString(),
+                    Name = item["name"]?.ToString(),
+                });
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Registers the PC with the supplied identifier and returns the newly
+        /// issued device token when first registration occurs.
+        /// </summary>
+        public async Task<RegisterResult> RegisterAsync(string deviceIdentifier, string laboratoryCode, int unitNumber, JObject specs = null)
         {
             var payload = new JObject
             {
-                ["device_identifier"] = _deviceIdentifier ?? Environment.MachineName,
+                ["device_identifier"] = deviceIdentifier,
                 ["hostname"] = Environment.MachineName,
                 ["laboratory_code"] = laboratoryCode,
                 ["unit_number"] = unitNumber,
                 ["agent_version"] = AgentConfig.AgentVersion,
             };
+            if (specs != null)
+            {
+                payload["specs"] = specs;
+            }
 
             var body = await SendAsync(HttpMethod.Post, "/api/desktop/register", payload, authenticated: false);
 
@@ -57,6 +99,14 @@ namespace labsync_desktop
                 UnitNumber = body["device"]?["unit_number"]?.ToObject<int?>(),
                 DeviceToken = token,
             };
+        }
+
+        /// <summary>
+        /// Unregisters this PC from the server. Requires an authenticated device.
+        /// </summary>
+        public async Task UnregisterAsync()
+        {
+            await SendAsync(HttpMethod.Post, "/api/desktop/unregister", new JObject(), authenticated: true);
         }
 
         public async Task<AuthResult> AuthAsync()
@@ -76,9 +126,10 @@ namespace labsync_desktop
         }
 
         /// <summary>
-        /// Sends a heartbeat and returns any pending commands.
+        /// Sends a heartbeat and returns any pending commands plus the current
+        /// admin unlock hash (if the server includes one).
         /// </summary>
-        public async Task<List<PcCommand>> HeartbeatAsync(string status, string lockState)
+        public async Task<HeartbeatResult> HeartbeatAsync(string status, string lockState)
         {
             var payload = new JObject
             {
@@ -88,7 +139,21 @@ namespace labsync_desktop
             };
 
             var body = await SendAsync(HttpMethod.Post, "/api/desktop/heartbeat", payload, authenticated: true);
-            return ParseCommands(body["commands"]);
+            return new HeartbeatResult
+            {
+                Commands = ParseCommands(body["commands"]),
+                AdminUnlockHash = body["admin_unlock_hash"]?.ToString(),
+            };
+        }
+
+        /// <summary>
+        /// Pushes the local admin unlock hash to the server so the web side stays
+        /// in sync with the password set on this PC.
+        /// </summary>
+        public async Task SetAdminUnlockHashAsync(string adminUnlockHash)
+        {
+            var payload = new JObject { ["admin_unlock_hash"] = adminUnlockHash };
+            await SendAsync(HttpMethod.Post, "/api/desktop/admin-unlock", payload, authenticated: true);
         }
 
         public async Task SendStatusAsync(string status, string lockState)
@@ -213,6 +278,13 @@ namespace labsync_desktop
         }
     }
 
+    public class Laboratory
+    {
+        public long? Id { get; set; }
+        public string Code { get; set; }
+        public string Name { get; set; }
+    }
+
     public class RegisterResult
     {
         public long? ComputerId { get; set; }
@@ -232,6 +304,12 @@ namespace labsync_desktop
         public long? LaboratoryId { get; set; }
         public string LaboratoryCode { get; set; }
         public string LaboratoryName { get; set; }
+    }
+
+    public class HeartbeatResult
+    {
+        public List<PcCommand> Commands { get; set; }
+        public string AdminUnlockHash { get; set; }
     }
 
     public class PcCommand
