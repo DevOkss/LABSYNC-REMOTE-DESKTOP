@@ -18,7 +18,7 @@ namespace labsync_desktop
 
         public static string ReverbScheme => Get("ReverbScheme", "wss");
 
-        public static string ReverbAppKey => Get("ReverbAppKey", "");
+        public static string ReverbAppKey => Get("ReverbAppKey", "a7f3c9e21b8d4605f3a2");
 
         public static int HeartbeatIntervalSeconds => int.Parse(Get("HeartbeatIntervalSeconds", "15"));
 
