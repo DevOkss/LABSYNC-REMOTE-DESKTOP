@@ -49,7 +49,7 @@ namespace labsync_desktop
 
         private static string GitHubOwner => Get("GitHubOwner", "DevOkss");
 
-        private static string GitHubRepo => Get("GitHubRepo", "LABSYNC-REMOTE-DESKTOP");
+        private static string GitHubRepo => Get("GitHubRepo", "LABSYNC-AGENT");
 
         private static string GitHubToken => Get("GitHubToken", "");
 

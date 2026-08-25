@@ -194,8 +194,8 @@ All under `/api/desktop`. `device.auth` = `X-Device-Identifier` + `X-Device-Toke
   ```
   & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\LabSyncSetup.iss
   ```
-- **Self-update:** on startup and every 6h the agent checks the GitHub latest release (`GitHubOwner`/`GitHubRepo`/`GitHubToken` in `App.config`) against `AgentConfig.AgentVersion`. If newer and the PC is unlocked, it downloads the release zip to `%LocalAppData%\LABSYNC\update\`, spawns the new exe with `--selfupdate <staging> <install>`, which stops watchdog + agent, replaces the installed files, and relaunches.
-- Release workflow (version bump, Release build, ISCC, zip, `gh release create`): see **`RELEASE.md`**. Each release uploads **both** the update zip and the setup exe. Fully automated via **`build-release.ps1 -Version X.Y.Z`** (add `-DryRun` to build without pushing).
+- **Self-update:** on startup and every 6h the agent checks the GitHub latest release (`GitHubOwner`/`GitHubRepo` in `App.config`, public `DevOkss/LABSYNC-AGENT`, no token) against `AgentConfig.AgentVersion`. If newer and the PC is unlocked, it downloads the release zip to `%LocalAppData%\LABSYNC\update\`, spawns the new exe with `--selfupdate <staging> <install>`, which stops watchdog + agent, replaces the installed files, and relaunches. *Previous private repo `LABSYNC-REMOTE-DESKTOP` was retired due to PAT expiration; public repo requires no `GitHubToken`.*
+- Release workflow (version bump, Release build, ISCC, zip, `gh release create`): see **`RELEASE.md`**. Each release uploads **both** the update zip and the setup exe to `DevOkss/LABSYNC-AGENT`. Fully automated via **`build-release.ps1 -Version X.Y.Z`** (add `-DryRun` to build without pushing).
 
 ### Backend (dev)
 - API: `php artisan serve --host=192.168.1.114 --port=8000` (must match `ServerBaseUrl`; reachable on the LAN).

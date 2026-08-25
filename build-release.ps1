@@ -57,7 +57,7 @@ $setupOut     = Join-Path $root "installer\Output\LabSyncSetup-$Version.exe"
 $zip          = Join-Path $releaseDir "labsync-desktop-v$Version.zip"
 $msbuild      = 'C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe'
 $iscc         = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
-$repo         = 'DevOkss/LABSYNC-REMOTE-DESKTOP'
+$repo         = 'DevOkss/LABSYNC-AGENT'
 $tag          = "v$Version"
 $notesPath    = Join-Path $env:TEMP "labsync-release-notes.md"
 
@@ -136,7 +136,11 @@ Write-Host "  Zip  : $zip"
 $builtConfig = Join-Path $releaseDir 'labsync-desktop.exe.config'
 $cfg = Get-Content -LiteralPath $builtConfig -Raw
 if ($cfg -match 'key="GitHubToken"\s+value=""') {
-    Write-Warning "GitHubToken is empty in the shipped config - deployed agents will not auto-update. Set it before releasing."
+    if ($cfg -match 'key="GitHubRepo"\s+value="LABSYNC-AGENT"') {
+        Write-Host "GitHubToken empty - OK for public repo DevOkss/LABSYNC-AGENT (no auth needed)." -ForegroundColor Green
+    } else {
+        Write-Warning "GitHubToken is empty in the shipped config - deployed agents will not auto-update. Set it before releasing."
+    }
 }
 
 # ---- release notes ----------------------------------------------------------

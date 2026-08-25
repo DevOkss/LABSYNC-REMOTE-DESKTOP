@@ -15,7 +15,7 @@ The rest of this file documents what the script does, in case you want to do it 
 ## Prerequisites
 - Visual Studio 2022 (MSBuild) — or any MSBuild for .NET Framework 4.8.
 - Inno Setup 6 (`C:\Program Files (x86)\Inno Setup 6\ISCC.exe`).
-- `gh` CLI authenticated against `DevOkss/LABSYNC-REMOTE-DESKTOP` (needs `repo` scope for the private repo).
+- `gh` CLI authenticated against `DevOkss/LABSYNC-AGENT` (public repo, no token expiration; `repo` scope if pushing via PAT).
 
 ## 1. Bump the version
 - `labsync-desktop\App.config` → `AgentVersion` (e.g. `1.0.1`). The auto-updater compares this against the GitHub release tag, so it **must** be bumped every release.
@@ -25,7 +25,7 @@ The rest of this file documents what the script does, in case you want to do it 
 ## 2. Verify the shipped config (before building)
 Everything below is baked into the release, and the **auto-updater overwrites each PC's App.config on update**, so `bin\Release\labsync-desktop.exe.config` must be correct for ALL lab PCs:
 - `ServerBaseUrl` / `ReverbHost` / `ReverbAppKey` → current server.
-- `GitHubToken` → fine-grained PAT scoped to **read** on `DevOkss/LABSYNC-REMOTE-DESKTOP` only.
+- `GitHubToken` → **empty** for public `DevOkss/LABSYNC-AGENT` (no expiration; public releases are readable without auth). Leave empty; do not put a PAT.
 - `AgentVersion` matches the tag you will create.
 
 ## 3. Build
@@ -63,7 +63,7 @@ git push
 gh release create v<version> `
   "labsync-desktop\bin\Release\labsync-desktop-v<version>.zip" `
   "installer\Output\LabSyncSetup-<version>.exe" `
-  --repo DevOkss/LABSYNC-REMOTE-DESKTOP --title "v<version>" --notes "..."
+  --repo DevOkss/LABSYNC-AGENT --title "v<version>" --notes "..."
 ```
 Tag must be `vX.Y.Z` and higher than the current `AgentVersion`. Attach **both** artifacts (zip for auto-update, setup exe for initial install).
 
