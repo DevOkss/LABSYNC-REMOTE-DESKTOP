@@ -47,6 +47,7 @@ namespace labsync_desktop
         private bool _internetChecked;
         private NotifyIcon _trayIcon;
         private bool _exiting;
+        private bool _suppressAutoStartCheck;
         private DateTime _nextUpdateCheckUtc = DateTime.UtcNow.AddHours(6);
 
         public Form1(bool autoStart = false)
@@ -259,7 +260,70 @@ namespace labsync_desktop
             };
             _autoStartCheck.CheckedChanged += (s, e) =>
             {
-                if (_autoStartCheck.Checked)
+                if (_suppressAutoStartCheck) return;
+                var desired = _autoStartCheck.Checked;
+                // Revert UI until admin authenticates.
+                _suppressAutoStartCheck = true;
+                _autoStartCheck.Checked = !desired;
+                _suppressAutoStartCheck = false;
+
+                // If no local admin password, force creation first.
+                if (!AdminCredentialStore.HasLocalHash())
+                {
+                    if (MessageBox.Show(this,
+                            "No admin password is set. An admin password must be set before changing Start with Windows.\r\n\r\nSet it now?",
+                            "LABSYNC", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                    {
+                        return;
+                    }
+                    using (var dlg = new AdminPasswordForm())
+                    {
+                        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                        var newHash = OfflineUnlock.CreateHash(dlg.NewPassword);
+                        AdminCredentialStore.SaveHash(newHash, true);
+                        Log("Admin password set.");
+                        if (_worker != null && !string.IsNullOrEmpty(_worker.DeviceToken))
+                            _worker.SetAdminPassword(newHash);
+                        else
+                            Log("Agent is offline; the password will sync when the agent reconnects.");
+                    }
+                    // Password now set — apply the pending toggle directly (user already proved ownership by setting it).
+                    _suppressAutoStartCheck = true;
+                    _autoStartCheck.Checked = desired;
+                    _suppressAutoStartCheck = false;
+                    if (desired)
+                    {
+                        AutoStart.Enable();
+                        Log("Auto-start enabled.");
+                    }
+                    else
+                    {
+                        AutoStart.Disable();
+                        Log("Auto-start disabled.");
+                    }
+                    RefreshStatus();
+                    return;
+                }
+
+                // Require admin password for the toggle itself.
+                var hash = AdminCredentialStore.LoadHash();
+                using (var prompt = new OfflineUnlockPrompt(
+                    "Enter the admin password to " + (desired ? "enable" : "disable") + " Start with Windows:",
+                    "LABSYNC", desired ? "Enable" : "Disable"))
+                {
+                    if (prompt.ShowDialog(this) != DialogResult.OK) return;
+                    if (string.IsNullOrWhiteSpace(hash) || !OfflineUnlock.Verify(prompt.Credential, hash))
+                    {
+                        MessageBox.Show(this, "Incorrect admin password.",
+                            "LABSYNC", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                }
+
+                _suppressAutoStartCheck = true;
+                _autoStartCheck.Checked = desired;
+                _suppressAutoStartCheck = false;
+                if (desired)
                 {
                     AutoStart.Enable();
                     Log("Auto-start enabled.");
@@ -269,6 +333,7 @@ namespace labsync_desktop
                     AutoStart.Disable();
                     Log("Auto-start disabled.");
                 }
+                RefreshStatus();
             };
 
             row2.Controls.Add(_adminPasswordButton);
@@ -405,7 +470,7 @@ namespace labsync_desktop
             menu.Items.Add("Open Dashboard", null, (s, e) => ShowDashboard());
             menu.Items.Add("Lock PC", null, (s, e) => EnableLock());
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Check for Updates", null, (s, e) => _ = CheckForUpdatesAsync());
+            menu.Items.Add("Check for Updates", null, async (s, e) => await CheckForUpdatesAsync(manual: true));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Exit", null, (s, e) => ExitApplication());
             _trayIcon.ContextMenuStrip = menu;
@@ -428,13 +493,66 @@ namespace labsync_desktop
         // ------------------------------------------------------------------
         // Self-update
         // ------------------------------------------------------------------
-        private async Task CheckForUpdatesAsync()
+        private async Task CheckForUpdatesAsync(bool manual = false)
         {
             try
             {
+                if (manual)
+                {
+                    Log("Checking for updates...");
+                    if (!Visible)
+                    {
+                        _trayIcon?.ShowBalloonTip(2000, "LABSYNC", "Checking for updates...", ToolTipIcon.Info);
+                    }
+                    else
+                    {
+                        ShowBusy("Checking for updates...");
+                    }
+                }
+
                 var info = await Updater.CheckForUpdateAsync();
+                if (manual && Visible)
+                {
+                    try { HideBusy(); } catch { }
+                }
                 if (info == null)
                 {
+                    if (manual)
+                    {
+                        // Could be up-to-date or a transient/API error (Updater logs to error.log).
+                        var msg = $"You are up to date.\nCurrent version: {AgentConfig.AgentVersion}";
+                        string lastError = null;
+                        try
+                        {
+                            if (File.Exists(ErrorLogPath) && (DateTime.Now - File.GetLastWriteTime(ErrorLogPath)).TotalSeconds < 60)
+                            {
+                                var lines = File.ReadAllLines(ErrorLogPath);
+                                for (int i = lines.Length - 1; i >= 0; i--)
+                                {
+                                    var l = lines[i];
+                                    if (l.IndexOf("GitHub", StringComparison.OrdinalIgnoreCase) >= 0
+                                        || l.IndexOf("Update check failed", StringComparison.OrdinalIgnoreCase) >= 0
+                                        || l.IndexOf("release check failed", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    {
+                                        lastError = l.Trim();
+                                        // include timestamp + message, limit length
+                                        if (lastError.Length > 300) lastError = lastError.Substring(0, 300) + "...";
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        catch { /* best effort */ }
+                        if (!string.IsNullOrEmpty(lastError))
+                        {
+                            msg = $"Update check finished with a warning:\n{lastError}\n\nCurrent version: {AgentConfig.AgentVersion}\n\nIf you expected an update, check {ErrorLogPath} for details.";
+                            MessageBox.Show(msg, "LABSYNC", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }
+                        else
+                        {
+                            MessageBox.Show(msg, "LABSYNC", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        }
+                    }
                     return;
                 }
 
@@ -442,18 +560,47 @@ namespace labsync_desktop
                 if (LockStateStore.WasLocked())
                 {
                     Log("PC is locked; update deferred.");
+                    if (manual)
+                    {
+                        MessageBox.Show(
+                            $"Update v{info.Version} is available but the PC is locked.\nUnlock the PC to apply the update.",
+                            "LABSYNC", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
                     return;
                 }
 
                 Log("Downloading update v" + info.Version + "...");
+                if (manual)
+                {
+                    // Give immediate feedback; the overlay is only visible when dashboard is open.
+                    if (Visible) ShowBusy($"Downloading update v{info.Version}...");
+                    else
+                    {
+                        _trayIcon?.ShowBalloonTip(3000, "LABSYNC", $"Downloading update v{info.Version}...", ToolTipIcon.Info);
+                    }
+                }
+
                 var staging = await Updater.DownloadAndStageAsync(info);
                 if (staging == null)
                 {
                     Log("Update download failed.");
+                    if (manual)
+                    {
+                        if (Visible) HideBusy();
+                        MessageBox.Show(
+                            $"Update download failed.\nSee {ErrorLogPath} for details.",
+                            "LABSYNC", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
                     return;
                 }
 
                 Log("Applying update v" + info.Version + "...");
+                if (manual && Visible) HideBusy();
+                if (manual)
+                {
+                    _trayIcon?.ShowBalloonTip(3000, "LABSYNC", $"Applying update v{info.Version}...", ToolTipIcon.Info);
+                }
+
                 var install = Path.GetDirectoryName(Application.ExecutablePath) ?? string.Empty;
                 var mode = _autoStart ? "--autostart" : "";
 
@@ -470,6 +617,13 @@ namespace labsync_desktop
             catch (Exception ex)
             {
                 LogError(ex);
+                if (manual)
+                {
+                    try { if (Visible) HideBusy(); } catch { }
+                    MessageBox.Show(
+                        $"Update check failed: {ex.Message}\nSee {ErrorLogPath} for details.",
+                        "LABSYNC", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             }
         }
 
@@ -535,7 +689,19 @@ namespace labsync_desktop
                 {
                     Log("Locked state detected from the previous session; re-locking.");
                     CommandExecutor.Lock(null);
+                    _worker?.SetLockState("locked");
                     RefreshStatus();
+                }
+                else
+                {
+                    var autoMin = AutoLock.Minutes;
+                    if (autoMin > 0)
+                    {
+                        Log("Auto-start auto-lock: " + autoMin + " min policy active; locking immediately after restart.");
+                        CommandExecutor.Lock(null);
+                        _worker?.SetLockState("locked");
+                        RefreshStatus();
+                    }
                 }
                 return;
             }
@@ -566,6 +732,7 @@ namespace labsync_desktop
             {
                 Log("Locked state detected from the previous session; re-locking.");
                 CommandExecutor.Lock(null);
+                _worker?.SetLockState("locked");
                 RefreshStatus();
             }
         }
