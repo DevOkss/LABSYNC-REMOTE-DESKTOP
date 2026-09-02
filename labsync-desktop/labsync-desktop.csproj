@@ -60,6 +60,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="AdminCredentialStore.cs" />
+    <Compile Include="ApiParse.cs" />
     <Compile Include="AdminPasswordForm.cs">
       <SubType>Form</SubType>
     </Compile>

@@ -849,10 +849,11 @@ namespace labsync_desktop
                 }
                 catch (Exception ex)
                 {
-                    Log("Registration failed: " + ex.Message);
+                    var friendly = FriendlyRegisterError(ex);
+                    Log("Registration failed: " + friendly);
                     if (showOnError)
                     {
-                        MessageBox.Show(this, "Registration failed: " + ex.Message,
+                        MessageBox.Show(this, friendly,
                             "LABSYNC", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }
                     return false;
@@ -1150,6 +1151,53 @@ namespace labsync_desktop
                 // Never crash during shutdown; record the failure for diagnosis.
                 LogError(ex);
             }
+        }
+
+        /// <summary>
+        /// Turns a 422 validation response from the server into a short,
+        /// human-friendly message (e.g. "Unit number is already taken in this
+        /// laboratory."). Falls back to the raw exception text otherwise.
+        /// </summary>
+        private static string FriendlyRegisterError(Exception ex)
+        {
+            if (ex is LabSyncApiException api && (api.StatusCode == 422 || api.StatusCode == 400))
+            {
+                try
+                {
+                    var body = ApiParse.SafeParseObject(api.ResponseBody);
+                    var errors = body?["errors"] as Newtonsoft.Json.Linq.JObject;
+                    if (errors != null && errors.Count > 0)
+                    {
+                        var lines = new System.Text.StringBuilder();
+                        foreach (var prop in errors.Properties())
+                        {
+                            if (prop.Value is Newtonsoft.Json.Linq.JArray arr && arr.Count > 0)
+                            {
+                                lines.AppendLine(arr[0]?.ToString() ?? prop.Name);
+                            }
+                            else if (prop.Value != null)
+                            {
+                                lines.AppendLine(prop.Value.ToString());
+                            }
+                        }
+                        if (lines.Length > 0)
+                        {
+                            return "Registration blocked:" + Environment.NewLine + Environment.NewLine + lines.ToString().TrimEnd();
+                        }
+                    }
+                    var message = body?["message"]?.ToString();
+                    if (!string.IsNullOrWhiteSpace(message)
+                        && message.IndexOf("given data was invalid", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        return message;
+                    }
+                }
+                catch
+                {
+                    // Fall through to the generic message below.
+                }
+            }
+            return ex.Message;
         }
 
         private static readonly string ErrorLogPath = System.IO.Path.Combine(
