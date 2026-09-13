@@ -21,6 +21,10 @@ namespace labsync_desktop
         private const int VK_ESCAPE = 0x1B;
         private const int VK_LMENU = 0xA4;
         private const int VK_RMENU = 0xA5;
+        private const int VK_CONTROL = 0x11;
+        private const int VK_LCONTROL = 0xA2;
+        private const int VK_RCONTROL = 0xA3;
+        private const int VK_APPS = 0x5D;
 
         private static IntPtr _hookId = IntPtr.Zero;
         private static HookProc _proc;
@@ -62,6 +66,27 @@ namespace labsync_desktop
 
                 // Block the Windows key (Win+Tab, Win+D, Win+L, Win+E, ...).
                 if (vk == VK_LWIN || vk == VK_RWIN)
+                {
+                    return new IntPtr(1);
+                }
+
+                // Block Apps/Context-Menu key.
+                if (vk == VK_APPS)
+                {
+                    return new IntPtr(1);
+                }
+
+                // Block Ctrl+Esc (OS synonym for Win → Start Menu) when locked.
+                var ctrlDown = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0
+                    || (GetAsyncKeyState(VK_LCONTROL) & 0x8000) != 0
+                    || (GetAsyncKeyState(VK_RCONTROL) & 0x8000) != 0;
+                if (isDown && ctrlDown && vk == VK_ESCAPE)
+                {
+                    return new IntPtr(1);
+                }
+
+                // Block Esc alone when locked (prevents Start Menu via Ctrl+Esc race and stray Esc).
+                if (isDown && vk == VK_ESCAPE)
                 {
                     return new IntPtr(1);
                 }

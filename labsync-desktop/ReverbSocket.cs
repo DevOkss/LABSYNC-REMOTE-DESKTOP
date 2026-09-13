@@ -29,6 +29,8 @@ namespace labsync_desktop
 
         public string SocketId => _socketId;
 
+        public bool IsConnected => _socket != null && _socket.State == WebSocketState.Open && !string.IsNullOrEmpty(_socketId);
+
         public ReverbSocket(string url)
         {
             _url = url;
@@ -76,6 +78,7 @@ namespace labsync_desktop
                         result = await _socket.ReceiveAsync(segment, token);
                         if (result.MessageType == WebSocketMessageType.Close)
                         {
+                            _socketId = null;
                             Disconnected?.Invoke();
                             return;
                         }
@@ -95,6 +98,7 @@ namespace labsync_desktop
             }
             catch (Exception ex)
             {
+                _socketId = null;
                 Error?.Invoke(ex.Message);
                 Disconnected?.Invoke();
             }
@@ -196,6 +200,7 @@ namespace labsync_desktop
 
         public async Task DisconnectAsync()
         {
+            _socketId = null;
             if (_socket != null)
             {
                 try
