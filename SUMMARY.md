@@ -11,7 +11,7 @@ LabSync is a lab-PC management system with two parts:
 - **Desktop agent** (`D:\2026 FREELANCE\AVILA\labsync-desktop`) — a Windows Forms app (`.NET Framework 4.8`) that runs in the system tray, registers lab PCs with the server, maintains a heartbeat + realtime connection, and enforces a **full-screen lock overlay** on each PC.
 - **Backend** (`D:\2026 FREELANCE\AVILA\labsync`) — a Laravel app providing the REST API + Reverb (WebSocket) realtime layer + web dashboard (Inertia).
 
-**Stack:** C# / WinForms / .NET Framework 4.8 / Newtonsoft.Json / ReaLTaiizor 3.8.2.1 (UI) · PHP 8.2 / Laravel 11 / MySQL / Reverb.
+**Stack:** C# / WinForms / .NET Framework 4.8 / Newtonsoft.Json / ReaLTaiizor 3.8.2.1 (UI) · PHP 8.2 / Laravel 12 / MySQL / Reverb.
 
 ---
 
@@ -32,8 +32,9 @@ D:\2026 FREELANCE\AVILA\labsync\
 │   ├── Console\Commands\MarkOfflineComputers.php   <- offline detection
 │   ├── Events\PcCommandEvent.php                   <- realtime command broadcast
 │   ├── Http\Middleware\AuthenticateDevice.php      <- device auth middleware
+│   ├── Http\Middleware\EnsureEmailVerified.php     <- student/teacher email gate
 │   ├── Http\Controllers\Api\Desktop\DesktopController.php  <- ALL desktop endpoints
-│   └── Models\  (Computer, PcDevice, PcCommand, Laboratory, Asset, ...)
+│   └── Models\  (Computer, PcDevice, PcCommand, Laboratory, Asset, Otp, AuditLog, ...)
 ├── database\migrations\
 ├── routes\api.php  routes\console.php
 └── composer.json, .env (REVERB_APP_KEY etc.)
@@ -48,9 +49,10 @@ D:\2026 FREELANCE\AVILA\labsync\
 | File | Purpose |
 |---|---|
 | `Program.cs` | Entry point. Branches `--watchdog` / `--watchdog --once` vs normal app. Agent: single-instance Mutex, Task Manager disable, clears stop flag, starts watchdog + scheduled task, installs `LockHandlers`, `--autostart` launches hidden to tray. |
-| `Form1.cs` | Main dashboard. Tray icon + menu (Open Dashboard / Lock PC / Exit), status cards (DEVICE, INTERNET, SERVER, LOCK), buttons (Enable Lock, Register/Unregister, Reconnect, Auto-Lock, Change Admin Password, Start-with-Windows), auto-connect, first-run onboarding, password-gated Exit (runs cleanup off the UI thread + logs failures to `error.log`), auto-lock inactivity check, `WndProc` reports offline on `WM_QUERYENDSESSION`. |
-| `AgentWorker.cs` | Core agent: registration, auth, heartbeat loop, Reverb commands, admin-hash sync. Static `Current`. Public `ValidateAccessCodeAsync`, `NotifyUnlocked`, `ReportOfflineAsync`, `SetAdminPassword`, `SetLockState`. **Deduplicates commands by ID** (Reverb + heartbeat + completion re-broadcast overlap), **auto-reconnects the Reverb socket** on every heartbeat, and **serializes lock-state reports with the heartbeat** (SemaphoreSlim) so a stale heartbeat can't overwrite a fresh lock/unlock. |
-| `LabSyncApi.cs` | REST client. `IsAuthenticated`, `GetLaboratoriesAsync`, `RegisterAsync(identifier,lab,unit,specs)`, `AuthAsync`, `HeartbeatAsync` (returns `HeartbeatResult` incl. `AdminUnlockHash`), `SendStatusAsync`, `SetAdminUnlockHashAsync`, `UnregisterAsync`, `ValidateAccessCodeAsync`, usage endpoints. |
+| `Form1.cs` | Main dashboard. Tray icon + menu (Open Dashboard / Lock PC / Exit), status cards (DEVICE, INTERNET, SERVER, LOCK), buttons (Enable Lock, Register/Unregister, Reconnect, Auto-Lock, Change Admin Password, Start-with-Windows), auto-connect, first-run onboarding, password-gated Exit (runs cleanup off the UI thread + logs failures to `error.log`), auto-lock inactivity check, `WndProc` reports offline on `WM_QUERYENDSESSION`. **Friendly 422 handling:** parses `LabSyncApiException.ResponseBody` `errors` to show “Registration blocked: Unit number is already taken…” instead of raw JSON; uses `ApiParse`. |
+| `AgentWorker.cs` | Core agent: registration, auth, heartbeat loop, Reverb commands, admin-hash sync. Static `Current`. Public `ValidateAccessCodeAsync`, `NotifyUnlocked`, `ReportOfflineAsync`, `SetAdminPassword`, `SetLockState`. **Deduplicates commands by ID** (Reverb + heartbeat + completion re-broadcast overlap), **auto-reconnects the Reverb socket** on every heartbeat, and **serializes lock-state reports with the heartbeat** (SemaphoreSlim) so a stale heartbeat can't overwrite a fresh lock/unlock. `RegisterAsync` throws if `DeviceToken` is empty (server always issues/rotates token). |
+| `LabSyncApi.cs` | REST client. `IsAuthenticated`, `GetLaboratoriesAsync`, `RegisterAsync(identifier,lab,unit,specs)` (always expects `device_token` back), `AuthAsync`, `HeartbeatAsync` (returns `HeartbeatResult` incl. `AdminUnlockHash`), `SendStatusAsync`, `SetAdminUnlockHashAsync`, `UnregisterAsync`, `ValidateAccessCodeAsync`, usage endpoints. Throws `LabSyncApiException(status, body, path)` on non-2xx. |
+| `ApiParse.cs` | Safe JSON helper `SafeParseObject(string)` — returns null on empty/malformed, used by `Form1.FriendlyRegisterError` to avoid crashes. |
 | `ReverbSocket.cs` | Minimal Pusher-protocol WebSocket client for Laravel Reverb. `GetData()` normalizes `data` (object **or** JSON string) — critical. |
 | `CommandExecutor.cs` | `lock` (overlay only, no `LockWorkStation`), `unlock`, `restart`, `shutdown`, `info`. |
 | `LockScreen.cs` | Fullscreen topmost overlay + `RoundedPanel`/`ShieldIcon`/`MaroonSkin` helpers. White input pill (plain `TextBox` + GDI+ chevron button), hint placeholder, `ResetState()` on reopen, `ProcessCmdKey` blocks only Tab, `WndProc` blocks `WM_CLOSE`/Alt+F4 but allows `WM_QUERYENDSESSION`, enables `KeyboardGuard` on open. Footer shows a **live internet status** (● Connected / ● Offline, 5s timer) next to the admin sign-in; lock glyph is vertically centered against the "STUDENT ACCESS" header. |
@@ -84,8 +86,8 @@ D:\2026 FREELANCE\AVILA\labsync\
 ### Registration (manual — no auto-register)
 1. If not registered, the app prompts to register (manual launch only).
 2. `RegistrationForm`: enter PC name/number, **select laboratory** (loaded from `GET /api/desktop/laboratories`), unit number, review specs preview (OS/CPU/RAM/Storage/GPU), click Register.
-3. `AgentWorker.RegisterAsync` → `POST /api/desktop/register` → saves token + identifier → auto-connects.
-4. Server **auto-creates the Computer (lab+unit) and an Asset** (see §5).
+3. `AgentWorker.RegisterAsync` → `POST /api/desktop/register` → saves token + identifier → auto-connects. **Server validates per-lab uniqueness:** `unit_number` and `hostname` (PC Name free-text) must be unique within the selected laboratory (422 `errors.unit_number` / `errors.hostname`); same values may repeat across labs. **Friendly error** is shown via `Form1.FriendlyRegisterError`.
+4. Server **auto-creates the Computer (lab+unit) and an Asset** `System Unit (PC##)` with `location_id = laboratory.id` + assignment/movement history (see §5). `brand_model` is the `System Unit (PC##)` name (zero-padded).
 5. `Register PC` button shows when unregistered; `Unregister` shows when registered.
 
 ### Connection (auto — no Start button)
@@ -134,7 +136,7 @@ All under `/api/desktop`. `device.auth` = `X-Device-Identifier` + `X-Device-Toke
 | Method | Route | Auth | Purpose |
 |---|---|---|---|
 | GET | `laboratories` | no | `{ "laboratories": [{id, code, name}] }` (active labs for the picker) |
-| POST | `register` | no | Register/link a PC. Body: `device_identifier, hostname, laboratory_code, unit_number, agent_version, specs{os,cpu,memory,storage,gpu,hostname,agent_version}`. Returns `device.computer_id, device.laboratory, unit_number` and `device_token` **only on first registration**. Auto-creates Computer + Asset. |
+| POST | `register` | no | Register/link a PC. Body: `device_identifier, hostname, laboratory_code, unit_number, agent_version, specs{os,cpu,memory,storage,gpu,hostname,agent_version}`. **Per-lab uniqueness** enforced for `unit_number`/`hostname` (422 `errors`). Returns `device.computer_id, device.laboratory, unit_number` and `device_token` **always issued/rotated** (fresh install or re-register). Auto-creates Computer + Asset `System Unit (PC##)` with `location_id = lab` + assignment/movement. |
 | POST | `auth` | yes | `{computer:{id,hostname,unit_number,status,lock_state}, laboratory:{...}}` |
 | POST | `heartbeat` | yes | `{status, lock_state, agent_version}` → `{server_time, admin_unlock_hash, commands[]}` (`admin_unlock_hash` = per-computer override **or** lab default) |
 | POST | `status` | yes | explicit status update |
@@ -143,7 +145,7 @@ All under `/api/desktop`. `device.auth` = `X-Device-Identifier` + `X-Device-Toke
 | POST | `access` | yes | validate + consume student access code, start usage session |
 | POST | `usage` | yes | usage session start/end (`action=start\|end`); end also closes the matching `PcAccessSession` and computes `duration_minutes` |
 | POST | `admin-unlock` | yes | `{admin_unlock_hash}` → stored on the **computer** (was: laboratory) so one locker's change doesn't apply lab-wide |
-| POST | `unregister` | yes | deletes PcDevice; deletes Computer + its Asset if no history, else unlinks |
+| POST | `unregister` | yes | **Always fully removes** the workstation: deletes `PcDevice` + `Computer` + its System Unit `Asset` (peripherals detached → Storage `Available`), session history preserved via `nullOnDelete` |
 
 **Commands** (type): `lock`, `unlock`, `restart`, `shutdown`, `info`, `set_admin_unlock` (payload = hash). Broadcast as `pc.command` on channel `computer.{computerId}` (`PcCommandEvent`, public channel). `PcCommandEvent` and `PcStatusUpdated` implement **`ShouldBroadcastNow`** — they broadcast synchronously and do **not** require the queue worker.
 
@@ -153,29 +155,36 @@ All under `/api/desktop`. `device.auth` = `X-Device-Identifier` + `X-Device-Toke
 
 **Registration auto-creates:**
 - `Computer(laboratory_id, unit_number, hostname, status=unknown, lock_state=unknown)` if missing.
-- `Asset`: category `System Unit`, name = hostname, brand/model/serial/purchase_year **null**, condition `Good`, status `Assigned`, `asset_tag = "AST-"+6 random chars`, linked via `computer.asset_id`.
+- `Asset`: category `System Unit`, name = `System Unit (PC##)` (zero-padded unit), `brand_model` same, `location_id = lab`, `asset_tag = "AST-"+6 random chars`, `condition Good`, `status Available` on storage else `In Use`, linked via `computer.asset_id` + `AssetAssignment` + `AssetMovement(TYPE_ASSIGNMENT)`.
 - Maps `specs` → `computer.processor/ram/operating_system/storage_summary/gpu`.
 
-**Unregister:** deletes `PcDevice`; if the computer has no usage/access/command/status/service history → deletes the Computer (and its Asset if the Asset has no history), else unlinks (`device_identifier=null, status=unknown`).
+**Unregister:** always deletes `Computer` + its System Unit `Asset`; peripherals (`asset_components` where `asset_id = systemUnit`) are detached and returned to Storage (`Available`) via `AssetLocationService` or direct update; `PcDevice` deleted; `pc_access_sessions`/`usage_sessions` null their `computer_id` (history preserved).
 
 ---
 
 ## 6. App.config (desktop settings)
 
 ```xml
-<add key="ServerBaseUrl" value="http://192.168.1.114:8000" />
-<add key="ReverbHost" value="192.168.1.114" />   <!-- REVERB_HOST in .env -->
-<add key="ReverbPort" value="8080" />
-<add key="ReverbScheme" value="ws" />
-<add key="ReverbAppKey" value="16ac9bd3470f825e" />
+<!-- PROD (active for releases): -->
+<add key="ServerBaseUrl" value="https://labsync.devokss.online" />
+<add key="ReverbHost" value="labsync.devokss.online" />
+<add key="ReverbPort" value="443" />
+<add key="ReverbScheme" value="wss" />
+<add key="ReverbAppKey" value="a7f3c9e21b8d4605f3a2" />
+<!-- LOCAL for dev (uncomment to test locally, comment PROD above): -->
+<!-- <add key="ServerBaseUrl" value="http://192.168.254.110:8000" /> -->
+<!-- <add key="ReverbHost" value="192.168.254.110" /> -->
+<!-- <add key="ReverbPort" value="8080" /> -->
+<!-- <add key="ReverbScheme" value="ws" /> -->
+<!-- <add key="ReverbAppKey" value="16ac9bd3470f825e" /> -->
 <add key="HeartbeatIntervalSeconds" value="5" />
 <add key="LaboratoryCodeOverride" value="" />
 <add key="UnitNumberOverride" value="" />
 <add key="OfflineAdminHash" value="salt:hex" />   <!-- fallback only -->
-<add key="AgentVersion" value="1.0.0" />
+<add key="AgentVersion" value="1.1.3" />
 ```
 
-**When the server IP changes**, update: `App.config` `ServerBaseUrl` + `ReverbHost` (every deployed agent, then restart the agent — config is read at startup), backend `.env` `APP_URL` + `REVERB_HOST`, and `vite.config.ts` `server.hmr.host`, then rebuild the frontend (`npm run build`) and re-run `php artisan config:clear`.
+**When the server IP changes**, update: `App.config` `ServerBaseUrl` + `ReverbHost` (every deployed agent, then restart the agent — config is read at startup), backend `.env` `APP_URL` + `REVERB_HOST` (and `REVERB_APP_KEY` must match `ReverbAppKey`), and `vite.config.ts` `server.hmr.host`, then rebuild the frontend (`npm run build`) and re-run `php artisan config:clear`. Production values use `https://labsync.devokss.online:443/wss` with `a7f3c9e21b8d...`; local dev uses `http://192.168.254.110:8000:8080/ws` with `16ac9bd3...`.
 
 ---
 
@@ -187,7 +196,7 @@ All under `/api/desktop`. `device.auth` = `X-Device-Identifier` + `X-Device-Toke
 ```
 - `labsync-desktop.exe --autostart` → runs hidden in the tray (creates watchdog + scheduled task).
 - `labsync-desktop.exe --watchdog` / `--watchdog --once` → watchdog modes.
-- **The csproj is old-style: every new `.cs` file must be added to `<Compile Include=...>` manually.**
+- **The csproj is old-style: every new `.cs` file must be added to `<Compile Include=...>` manually.** (`ApiParse.cs` added for friendly errors.)
 
 ### Installer + auto-updater
 - `installer\LabSyncSetup.iss` → per-user installer (`%LocalAppData%\Programs\LabSync`, no admin). Build:
@@ -198,11 +207,12 @@ All under `/api/desktop`. `device.auth` = `X-Device-Identifier` + `X-Device-Toke
 - Release workflow (version bump, Release build, ISCC, zip, `gh release create`): see **`RELEASE.md`**. Each release uploads **both** the update zip and the setup exe to `DevOkss/LABSYNC-AGENT`. Fully automated via **`build-release.ps1 -Version X.Y.Z`** (add `-DryRun` to build without pushing).
 
 ### Backend (dev)
-- API: `php artisan serve --host=192.168.1.114 --port=8000` (must match `ServerBaseUrl`; reachable on the LAN).
+- API: `php artisan serve --host=192.168.254.110 --port=8000` (must match `ServerBaseUrl`; reachable on the LAN).
 - Realtime: `php artisan reverb:start` (port 8080, binds `0.0.0.0`).
 - `pc.command` / `pc.status.updated` broadcasts are **synchronous** (`ShouldBroadcastNow`) → the queue worker is **not** required for lock/unlock/status flow. Run `php artisan queue:work` anyway for the remaining queued broadcasts.
 - Offline detection → needs: `php artisan schedule:work` (or cron `* * * * * php artisan schedule:run`).
 - Migrations: `php artisan migrate`. Lookup seed: `php artisan db:seed --class=LookupDataSeeder` (creates System Unit category, Good condition, Assigned status, labs).
+- **Brevo OTP:** `MAIL_MAILER=smtp`, `MAIL_HOST=smtp-relay.brevo.com:587`, `MAIL_SCHEME=` (empty, STARTTLS auto), `MAIL_USERNAME=912666002@smtp-brevo.com`, `MAIL_PASSWORD=xsmtpsib-...`, `MAIL_FROM_ADDRESS=christopher.casipong16@gmail.com`. `OtpService` 3-min expiry, 60s throttle, 5 attempts; `phpunit.xml` uses `MAIL_MAILER=array`.
 
 ---
 
@@ -215,7 +225,7 @@ All under `/api/desktop`. `device.auth` = `X-Device-Identifier` + `X-Device-Toke
 5. **Win+Tab / Alt+Tab** can't be blocked by normal key handling — a low-level `WH_KEYBOARD_LL` hook is required (already in `KeyboardGuard`).
 6. **The running app locks `bin\Debug\labsync-desktop.exe`** — close it (and its watchdog) before rebuilding; also delete the `LabSync Watchdog` scheduled task and restore the `DisableTaskMgr` registry value after manual tests.
 7. **Watchdog + scheduled task** point at the **current exe path** (bin\Debug during dev). In production the exe must be installed to a stable path.
-8. **`App.config`** still contains the default `OfflineAdminHash` + `ReverbAppKey` (dev values).
+8. **`App.config`** contains prod `ReverbAppKey` (`a7f3c9e21b8d...`); local uses `16ac9bd...` (must match backend `.env` `REVERB_APP_KEY`).
 9. **DPI**: the app is DPI-unaware; Windows stretches it on scaled displays (screen coordinates = logical × scale).
 10. **Backend realtime** for `pc.command` / `pc.status.updated` is now **synchronous** (`ShouldBroadcastNow`) — no `queue:work` needed for the lock/unlock flow. Heartbeat polls commands every **5s** regardless, and the agent **auto-reconnects the Reverb socket** on each heartbeat if it drops.
 11. **Images are embedded in the resx as base64** — replacing `Resources\icon.ico` / `logo.png` / `bg.png` on disk does **not** update the app until the resx `<data>` values are re-encoded (update `Resources.resx` + rebuild).
@@ -225,13 +235,16 @@ All under `/api/desktop`. `device.auth` = `X-Device-Identifier` + `X-Device-Toke
 15. **Stale pending commands** — old `pending` commands are marked `failed` ("Superseded") server-side whenever a new command is issued for a PC, so an old lock/unlock can't fire after a fresh one. Don't remove that expiry.
 16. **`App.config` is read at startup** — after changing `ServerBaseUrl`/`ReverbHost` (IP change), every agent must be **restarted** to pick up the new values; a running agent keeps using the old IP.
 17. **Admin unlock hash is now per-computer** — `computers.admin_unlock_hash` overrides the `laboratories.admin_unlock_hash` default. The desktop's own password push stores on its computer only; the web can push lab-wide (clears overrides) or per-PC.
+18. **`LabSyncApiException.ResponseBody` is the raw JSON 422 body** — `Form1.FriendlyRegisterError` parses `errors` (`errors.unit_number[0]`, `errors.hostname[0]`) for a friendly “Registration blocked” message; don't show the raw exception (it leaks JSON). `ApiParse.SafeParseObject` prevents crashes on malformed bodies.
+19. **`REVERB_APP_KEY` must match `ReverbAppKey`** — desktop `App.config` `ReverbAppKey` and backend `.env` `REVERB_APP_KEY` must be identical (`16ac...` local, `a7f3c9e...` prod) or Reverb auth fails with 403.
+20. **PC Name (hostname) is free-text per-lab** — validated as unique within the laboratory only; same name may repeat across labs.
 
 ---
 
 ## 9. Verification approach (how we test)
 
 - Temporary C# probes (compiled with the .NET Framework `csc`) reference `labsync-desktop.exe` and drive the real forms/APIs, printing status + saving screenshots. They run from a temp dir to avoid stale-assembly issues.
-- Backend: direct HTTP calls (Invoke-RestMethod) + `php artisan tinker` to inspect DB state; register → heartbeat → admin-unlock → unregister round-trips verified live.
+- Backend: direct HTTP calls (Invoke-RestMethod) + `php artisan tinker` to inspect DB state; register → heartbeat → admin-unlock → unregister round-trips verified live. **422 `errors` JSON for duplicate unit/hostname per lab** verified via `Invoke-RestMethod` against `POST /api/desktop/register`.
 - UI colors/geometry are validated by **pixel-sampling real screen captures**.
 
 ---
@@ -242,6 +255,8 @@ All under `/api/desktop`. `device.auth` = `X-Device-Identifier` + `X-Device-Toke
 - Changing a UI image → re-embed the new bytes into `Resources.resx` and rebuild.
 - Adding a backend endpoint → `routes/api.php` + `DesktopController` method; keep the device-auth header contract; update this file.
 - If the backend sends new fields, keep heartbeat responses additive (`admin_unlock_hash` pattern).
-- **Server IP changed?** Update `App.config` (`ServerBaseUrl`, `ReverbHost`) on every agent + restart; `.env` (`APP_URL`, `REVERB_HOST`); `vite.config.ts` (`server.hmr.host`); rebuild the frontend; `php artisan config:clear`. See §6.
+- **Server IP changed?** Update `App.config` (`ServerBaseUrl`, `ReverbHost`) on every agent + restart; `.env` (`APP_URL`, `REVERB_HOST`); `vite.config.ts` (`server.hmr.host`); rebuild the frontend; `php artisan config:clear`. See §6. Production uses `192.168.254.110:8000:8080/ws` local, `https://labsync.devokss.online:443/wss` prod.
 - **Admin unlock hash** is resolved as `computers.admin_unlock_hash ?? laboratories.admin_unlock_hash` (`DesktopController::adminUnlockHashFor`) — keep that precedence when changing auth flows.
 - **Keep command flow rules intact:** no re-broadcast on `commands/{id}/result`; expire stale pending commands on new issuance; desktop must dedupe by command ID and serialize lock-state reports with the heartbeat.
+- **Keep registration rules:** per-lab `unit_number`/`hostname` uniqueness; `System Unit (PC##)` naming; `location_id = lab` with assignment/movement; `device_token` always issued/rotated (never null).
+

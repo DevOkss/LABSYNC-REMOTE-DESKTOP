@@ -3,7 +3,7 @@
 ; Build: & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\LabSyncSetup.iss
 
 #define AppName "Labsync"
-#define AppVersion "1.1.3"
+#define AppVersion "1.1.4"
 #define AppExeName "labsync-desktop.exe"
 #define SourceDir "..\labsync-desktop\bin\Release"
 

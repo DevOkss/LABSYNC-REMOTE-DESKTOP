@@ -53,10 +53,7 @@ namespace labsync_desktop
                 LockScreen.CloseOverlay();
                 Log?.Invoke($"Access code {code} accepted for {result.StudentFullName}.");
 
-                _ = Task.Run(async () =>
-                {
-                    await SendLockStateAsync("unlocked");
-                });
+                _ = SendLockStateAsync("unlocked");
 
                 return true;
             }
@@ -82,10 +79,7 @@ namespace labsync_desktop
         /// </summary>
         public void NotifyUnlocked()
         {
-            _ = Task.Run(async () =>
-            {
-                await SendLockStateAsync("unlocked");
-            });
+            _ = SendLockStateAsync("unlocked");
         }
 
         public async Task StartAsync()
@@ -274,7 +268,7 @@ namespace labsync_desktop
         {
             try
             {
-                if (_computerId != null && (_socket == null || string.IsNullOrEmpty(_socket.SocketId)))
+                if (_computerId != null && (_socket == null || !_socket.IsConnected))
                 {
                     Log?.Invoke("Realtime socket is down; reconnecting...");
                     await ConnectWebSocketAsync();
@@ -424,9 +418,19 @@ namespace labsync_desktop
         /// </summary>
         private async Task SendLockStateAsync(string lockState)
         {
+            // Coalesce: don't send duplicate if already in desired state
+            if (LockState == lockState)
+            {
+                return;
+            }
             await _statusGate.WaitAsync();
             try
             {
+                // Re-check after acquiring gate
+                if (LockState == lockState)
+                {
+                    return;
+                }
                 LockState = lockState;
                 if (_api.IsAuthenticated)
                 {

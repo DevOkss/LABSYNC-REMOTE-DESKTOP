@@ -170,11 +170,18 @@ private RoundedPanel _cardPanel;
                 if (e.KeyCode == Keys.Enter)
                 {
                     e.Handled = true;
+                    e.SuppressKeyPress = true;
                     SubmitCode();
                 }
                 else if (e.KeyCode == Keys.Escape)
                 {
                     e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
+                if (e.Control && e.KeyCode == Keys.Escape)
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
                 }
             };
         }
@@ -190,17 +197,22 @@ private RoundedPanel _cardPanel;
             const int WM_CLOSE = 0x0010;
             const int WM_SYSCOMMAND = 0x0112;
             const int SC_CLOSE = 0xF060;
+            const int SC_TASKLIST = 0xF130;
+            const int SC_KEYMENU = 0xF100;
 
             switch (m.Msg)
             {
                 case WM_CLOSE:
                     return;
-                case WM_SYSCOMMAND when (m.WParam.ToInt32() & 0xFFF0) == SC_CLOSE:
-                    return;
-                default:
-                    base.WndProc(ref m);
+                case WM_SYSCOMMAND:
+                    var cmd = m.WParam.ToInt32() & 0xFFF0;
+                    if (cmd == SC_CLOSE || cmd == SC_TASKLIST || cmd == SC_KEYMENU)
+                    {
+                        return;
+                    }
                     break;
             }
+            base.WndProc(ref m);
         }
 
         // ------------------------------------------------------------------
