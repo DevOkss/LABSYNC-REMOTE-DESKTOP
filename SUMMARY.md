@@ -28,7 +28,6 @@ D:\2026 FREELANCE\AVILA\labsync-desktop\
 |   +-- Properties\ (AssemblyInfo, Settings, Resources.resx)
 |   +-- App.config              <- server/reverb settings (see section 6)
 +-- packages\                   <- Newtonsoft.Json, ReaLTaiizor
-+-- build-master.ps1            <- builds + zips the Master PC app (legacy helper; the Master repo has its own build.ps1)
 
 D:\2026 FREELANCE\AVILA\LabsyncMaster\        <- Master PC repo: https://github.com/DevOkss/LabsyncMaster
 +-- LabsyncMaster.sln
