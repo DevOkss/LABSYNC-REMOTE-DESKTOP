@@ -117,6 +117,7 @@ if (-not (Test-Path $setupOut)) { throw "Installer not produced: $setupOut" }
 Write-Step "Packaging update zip"
 $files = @(
     (Join-Path $releaseDir 'labsync-desktop.exe'),
+    (Join-Path $releaseDir 'labsync-lan.dll'),
     (Join-Path $releaseDir 'Newtonsoft.Json.dll'),
     (Join-Path $releaseDir 'ReaLTaiizor.dll'),
     (Join-Path $releaseDir 'labsync-desktop.exe.config')
@@ -141,6 +142,13 @@ if ($cfg -match 'key="GitHubToken"\s+value=""') {
     } else {
         Write-Warning "GitHubToken is empty in the shipped config - deployed agents will not auto-update. Set it before releasing."
     }
+}
+
+if ($cfg -match 'key="ServerBaseUrl"\s+value="[^"]*localhost[^"]*"') {
+    Write-Warning "The shipped config points at localhost - released agents will not reach the production server."
+}
+if ($cfg -match 'key="ReverbHost"\s+value="127\.0\.0\.1"') {
+    Write-Warning "The shipped config points Reverb at 127.0.0.1 - released agents will not reach the production realtime server."
 }
 
 # ---- release notes ----------------------------------------------------------

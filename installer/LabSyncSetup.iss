@@ -34,6 +34,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#SourceDir}\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\labsync-lan.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\Newtonsoft.Json.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\ReaLTaiizor.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; Keep any existing per-PC config (server IP, Reverb key, admin hash, GitHub token).

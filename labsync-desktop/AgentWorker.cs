@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using labsync_lan;
 
 namespace labsync_desktop
 {
@@ -377,15 +378,15 @@ namespace labsync_desktop
                     result = "Admin credential updated.";
                     status = "completed";
                 }
+                else if (IsWebControlledLockCommand(command.Type))
+                {
+                    result = "Lock and unlock are only available locally or from the Mother PC.";
+                    status = "failed";
+                }
                 else
                 {
                     result = CommandExecutor.Execute(command.Type, command.Payload);
                     status = "completed";
-
-                    if (command.Type == "lock" || command.Type == "unlock")
-                    {
-                        await SendLockStateAsync(command.Type == "lock" ? "locked" : "unlocked");
-                    }
                 }
             }
             catch (Exception ex)
@@ -409,6 +410,12 @@ namespace labsync_desktop
         {
             return string.Equals(type, "set_admin_unlock", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(type, "set_admin_password", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsWebControlledLockCommand(string type)
+        {
+            return string.Equals(type, "lock", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "unlock", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -505,6 +512,56 @@ namespace labsync_desktop
             AdminCredentialStore.SaveHash(hash, true);
             Log?.Invoke("Admin password set locally; syncing to server...");
             _ = PushAdminUnlockAsync(hash);
+        }
+
+        public async Task<LanCommandResult> ExecuteLanCommandAsync(string type, string payload)
+        {
+            var commandType = (type ?? string.Empty).Trim().ToLowerInvariant();
+            if (!IsLanCommandTypeAllowed(commandType))
+            {
+                return LanCommandResult.Failed(commandType, "Unsupported LAN command.");
+            }
+
+            Log?.Invoke("Executing LAN command: " + commandType);
+
+            try
+            {
+                if (IsAdminCredentialCommand(commandType))
+                {
+                    var hash = (payload ?? string.Empty).Trim();
+                    if (!LooksLikeAdminHash(hash))
+                    {
+                        return LanCommandResult.Failed(commandType, "Invalid admin credential payload.");
+                    }
+
+                    SetAdminPassword(hash);
+                    return LanCommandResult.Completed(commandType, "Admin credential updated locally.");
+                }
+
+                var result = CommandExecutor.Execute(commandType, payload);
+                if (commandType == "lock" || commandType == "unlock")
+                {
+                    await SendLockStateAsync(commandType == "lock" ? "locked" : "unlocked");
+                }
+                return LanCommandResult.Completed(commandType, result);
+            }
+            catch (Exception ex)
+            {
+                Log?.Invoke("LAN command failed: " + ex.Message);
+                return LanCommandResult.Failed(commandType, ex.Message);
+            }
+        }
+
+        private static bool IsLanCommandTypeAllowed(string type)
+        {
+            return LanCommands.IsAllowed(type);
+        }
+
+        private static bool LooksLikeAdminHash(string hash)
+        {
+            return !string.IsNullOrWhiteSpace(hash)
+                && hash.Length >= 16
+                && hash.IndexOf(':') > 0;
         }
 
         /// <summary>

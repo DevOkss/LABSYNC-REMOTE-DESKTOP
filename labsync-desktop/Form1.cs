@@ -26,6 +26,7 @@ namespace labsync_desktop
         private MaterialButton _unregisterButton;
         private MaterialButton _reconnectButton;
         private MaterialButton _autoLockButton;
+        private MaterialButton _lanButton;
         private LoadingOverlay _overlay;
         private WinCheckBox _autoStartCheck;
         private TextBox _logBox;
@@ -71,6 +72,9 @@ namespace labsync_desktop
             BuildHeader();
             BuildTray();
             AttachOverlay();
+
+            LanService.Log += OnLanLog;
+            LanService.StatusChanged += OnLanStatusChanged;
 
             _uiTimer = new Timer { Interval = 1000 };
             _uiTimer.Tick += (s, e) =>
@@ -336,7 +340,11 @@ namespace labsync_desktop
                 RefreshStatus();
             };
 
+            _lanButton = MakeActionButton("LAN Settings", 150);
+            _lanButton.Click += (s, e) => OpenLanSettings();
+
             row2.Controls.Add(_adminPasswordButton);
+            row2.Controls.Add(_lanButton);
             row2.Controls.Add(_autoStartCheck);
 
             // Row 1: action buttons (uniform width) + loading spinner.
@@ -407,6 +415,7 @@ namespace labsync_desktop
             _overlay.Show(message);
             _lockButton.Enabled = false;
             _adminPasswordButton.Enabled = false;
+            _lanButton.Enabled = false;
             _registerButton.Enabled = false;
             _unregisterButton.Enabled = false;
             _reconnectButton.Enabled = false;
@@ -421,6 +430,7 @@ namespace labsync_desktop
             _overlay.Hide();
             _lockButton.Enabled = true;
             _adminPasswordButton.Enabled = true;
+            _lanButton.Enabled = true;
             _registerButton.Enabled = true;
             _unregisterButton.Enabled = true;
             _reconnectButton.Enabled = true;
@@ -469,6 +479,8 @@ namespace labsync_desktop
             var menu = new ContextMenuStrip();
             menu.Items.Add("Open Dashboard", null, (s, e) => ShowDashboard());
             menu.Items.Add("Lock PC", null, (s, e) => EnableLock());
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("LAN Settings", null, (s, e) => OpenLanSettings());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Check for Updates", null, async (s, e) => await CheckForUpdatesAsync(manual: true));
             menu.Items.Add(new ToolStripSeparator());
@@ -677,6 +689,7 @@ namespace labsync_desktop
         private async void Form1_Shown(object sender, EventArgs e)
         {
             Log("Agent ready. Hostname: " + Environment.MachineName);
+            StartLanService();
             CheckInternet();
             _ = CheckForUpdatesAsync();
 
@@ -954,6 +967,111 @@ namespace labsync_desktop
             }
         }
 
+        private void StartLanService()
+        {
+            try
+            {
+                var settings = LanSettingsStore.Load();
+                LanService.Start(settings);
+                if (!settings.IsEnabled)
+                {
+                    Log("LAN mode is off.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("LAN start failed: " + ex.Message);
+                if (!_autoStart)
+                {
+                    MessageBox.Show(this, "LAN start failed: " + ex.Message,
+                        "LABSYNC", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+        }
+
+        private void OnLanLog(string message)
+        {
+            Log(message);
+        }
+
+        private void OnLanStatusChanged()
+        {
+            SafeInvoke(RefreshStatus);
+        }
+
+        private bool RequireAdmin(string action)
+        {
+            var justSet = false;
+            if (!AdminCredentialStore.HasLocalHash())
+            {
+                if (MessageBox.Show(this,
+                        "No admin password is set. An admin password is required to " + action + ".\r\n\r\nSet it now?",
+                        "LABSYNC", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                {
+                    return false;
+                }
+
+                ChangeAdminPassword();
+                if (!AdminCredentialStore.HasLocalHash())
+                {
+                    return false;
+                }
+                justSet = true;
+            }
+
+            if (justSet)
+            {
+                return true;
+            }
+
+            var hash = AdminCredentialStore.LoadHash();
+            using (var prompt = new OfflineUnlockPrompt(
+                "Enter the admin password to " + action + ":", "LABSYNC", "Continue"))
+            {
+                if (prompt.ShowDialog(this) != DialogResult.OK)
+                {
+                    return false;
+                }
+                if (string.IsNullOrWhiteSpace(hash) || !OfflineUnlock.Verify(prompt.Credential, hash))
+                {
+                    MessageBox.Show(this, "Incorrect admin password.",
+                        "LABSYNC", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private void OpenLanSettings()
+        {
+            if (!RequireAdmin("change LAN settings"))
+            {
+                return;
+            }
+
+            using (var dialog = new LanSettingsForm(LanSettingsStore.Load()))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                {
+                    return;
+                }
+
+                try
+                {
+                    LanSettingsStore.Save(dialog.Settings);
+                    LanService.Start(dialog.Settings);
+                    Log("LAN settings saved. Mode: " + dialog.Settings.Role + ".");
+                }
+                catch (Exception ex)
+                {
+                    Log("LAN settings could not be applied: " + ex.Message);
+                    MessageBox.Show(this, "LAN settings could not be applied: " + ex.Message,
+                        "LABSYNC", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+        }
+
         private void ChangeAdminPassword()
         {
             using (var dialog = new AdminPasswordForm())
@@ -1105,6 +1223,10 @@ namespace labsync_desktop
             {
                 _uiTimer.Stop();
                 _internetTimer.Stop();
+
+                LanService.Log -= OnLanLog;
+                LanService.StatusChanged -= OnLanStatusChanged;
+                LanService.Stop();
 
                 var tray = _trayIcon;
                 _trayIcon = null;
