@@ -136,9 +136,22 @@ namespace labsync_desktop
                 Location = new Point(63, 42),
             };
 
+            var version = new Label
+            {
+                Text = "Version " + AgentConfig.AgentVersion,
+                ForeColor = Color.FromArgb(220, 220, 220),
+                Font = new Font("Segoe UI", 10, FontStyle.Bold),
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleRight,
+                Size = new Size(140, 24),
+                Location = new Point(header.Width - 154, 22),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            };
+
             header.Controls.Add(logoBox);
             header.Controls.Add(title);
             header.Controls.Add(subtitle);
+            header.Controls.Add(version);
             Controls.Add(header);
         }
 

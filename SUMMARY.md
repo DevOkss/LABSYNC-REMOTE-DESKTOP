@@ -268,7 +268,7 @@ Used only by the **LabsyncMaster** app for the teacher sign-in flow. All respons
 <add key="LaboratoryCodeOverride" value="" />
 <add key="UnitNumberOverride" value="" />
 <add key="OfflineAdminHash" value="salt:hex" />   <!-- fallback only -->
-<add key="AgentVersion" value="1.1.4" />
+<add key="AgentVersion" value="1.1.5" />
 ```
 
 **When the server IP changes**, update: `App.config` `ServerBaseUrl` + `ReverbHost` (every deployed agent, then restart the agent — config is read at startup), backend `.env` `APP_URL` + `REVERB_HOST` (and `REVERB_APP_KEY` must match `ReverbAppKey`), and `vite.config.ts` `server.hmr.host`, then rebuild the frontend (`npm run build`) and re-run `php artisan config:clear`. Production values use `https://labsync.devokss.online:443/wss` with `a7f3c9e21b8d...`; local dev uses `http://localhost:8003` plus `127.0.0.1:8080/ws` with `16ac9bd3...`.
